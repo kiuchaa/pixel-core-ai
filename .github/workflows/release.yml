@@ -1,0 +1,31 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build plugin zip
+        run: |
+          mkdir build
+          git archive --prefix=pixel-core-ai/ HEAD -- . ':!.github' ':!.gitignore' | tar -x -C build
+          composer install --no-dev --optimize-autoloader --no-interaction -d build/pixel-core-ai
+          test -f build/pixel-core-ai/vendor/autoload.php
+          cd build
+          zip -r pixel-core-ai.zip pixel-core-ai
+
+      - name: Attach zip to release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view "$GITHUB_REF_NAME" || gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes
+          gh release upload "$GITHUB_REF_NAME" build/pixel-core-ai.zip --clobber

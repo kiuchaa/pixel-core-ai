@@ -6,14 +6,16 @@ namespace PixelCoreAi;
 
 final class PageReader
 {
+    public const STATUSES = ['publish', 'draft', 'pending', 'private', 'future'];
+
     /**
-     * @return list<array{id: int, title: string, url: string, status: string, parent: int, front_page: bool}>
+     * @return list<array{id: int, title: string, url: string, final_url: string, slug: string, status: string, parent: int, front_page: bool, created_by_ai: bool, import_key: string}>
      */
     public static function list(): array
     {
         $pages = get_posts([
             'post_type'   => 'page',
-            'post_status' => ['publish', 'draft', 'pending', 'private', 'future'],
+            'post_status' => self::STATUSES,
             'numberposts' => -1,
             'orderby'     => ['menu_order' => 'ASC', 'title' => 'ASC'],
         ]);
@@ -27,16 +29,38 @@ final class PageReader
             }
 
             $list[] = [
-                'id'         => $page->ID,
-                'title'      => get_the_title($page),
-                'url'        => (string) get_permalink($page),
-                'status'     => $page->post_status,
-                'parent'     => $page->post_parent,
-                'front_page' => $page->ID === $front_page,
+                'id'            => $page->ID,
+                'title'         => get_the_title($page),
+                'url'           => (string) get_permalink($page),
+                'final_url'     => self::final_url($page),
+                'slug'          => $page->post_name,
+                'status'        => $page->post_status,
+                'parent'        => $page->post_parent,
+                'front_page'    => $page->ID === $front_page,
+                'created_by_ai' => (bool) get_post_meta($page->ID, PageWriter::CREATED_META, true),
+                'import_key'    => (string) get_post_meta($page->ID, PageWriter::IMPORT_KEY_META, true),
             ];
         }
 
         return $list;
+    }
+
+    /**
+     * The url a page has once it and its parents are published. Empty when one of them has no slug yet.
+     */
+    public static function final_url(\WP_Post $page): string
+    {
+        foreach ([$page->ID, ...get_post_ancestors($page)] as $id) {
+            if (get_post_field('post_name', $id) === '') {
+                return '';
+            }
+        }
+
+        // WordPress only builds the pretty url for a published page.
+        $published = clone $page;
+        $published->post_status = 'publish';
+
+        return (string) get_permalink($published);
     }
 
     /**

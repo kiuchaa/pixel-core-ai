@@ -20,6 +20,19 @@ final class Abilities
      */
     private const CONTEXT_FILTER = 'pixel_core_ai_site_context';
 
+    private const SLUG_SCHEMA = [
+        'type'        => 'string',
+        'maxLength'   => 200,
+        'pattern'     => '^[a-z0-9]+(-[a-z0-9]+)*$',
+        'description' => 'Last part of the url, in lowercase with hyphens, for example "over-ons". Made from the title when a page has none.',
+    ];
+
+    private const PARENT_SCHEMA = [
+        'type'        => 'integer',
+        'minimum'     => 0,
+        'description' => 'ID of the page above this one, 0 for the top level.',
+    ];
+
     public static function register(): void
     {
         add_action('wp_abilities_api_categories_init', [self::class, 'register_category']);
@@ -102,7 +115,7 @@ final class Abilities
 
         wp_register_ability('pixel-core/list-pages', [
             'label'               => 'List pages',
-            'description'         => 'Lists the pages of this site, including drafts, with id, title, url, status and parent page id (0 = top level). Use the id with pixel-core/get-page to read a page.',
+            'description'         => 'Lists the pages of this site, including drafts, with id, title, url, slug, status and parent page id (0 = top level). final_url is the url a page has once it and its parents are published, empty when that is not known yet. created_by_ai and import_key show which pages were made with pixel-core/create-page. Use the id with pixel-core/get-page to read a page.',
             'category'            => self::CATEGORY,
             'input_schema'        => [
                 'type'                 => 'object',
@@ -113,14 +126,18 @@ final class Abilities
                 'type'  => 'array',
                 'items' => [
                     'type'       => 'object',
-                    'required'   => ['id', 'title', 'url', 'status', 'parent', 'front_page'],
+                    'required'   => ['id', 'title', 'url', 'final_url', 'slug', 'status', 'parent', 'front_page', 'created_by_ai', 'import_key'],
                     'properties' => [
-                        'id'         => ['type' => 'integer'],
-                        'title'      => ['type' => 'string'],
-                        'url'        => ['type' => 'string'],
-                        'status'     => ['type' => 'string'],
-                        'parent'     => ['type' => 'integer'],
-                        'front_page' => ['type' => 'boolean'],
+                        'id'            => ['type' => 'integer'],
+                        'title'         => ['type' => 'string'],
+                        'url'           => ['type' => 'string'],
+                        'final_url'     => ['type' => 'string'],
+                        'slug'          => ['type' => 'string'],
+                        'status'        => ['type' => 'string'],
+                        'parent'        => ['type' => 'integer'],
+                        'front_page'    => ['type' => 'boolean'],
+                        'created_by_ai' => ['type' => 'boolean'],
+                        'import_key'    => ['type' => 'string'],
                     ],
                 ],
             ],
@@ -216,13 +233,22 @@ final class Abilities
 
         wp_register_ability('pixel-core/create-page', [
             'label'               => 'Create draft page',
-            'description'         => 'Creates a new page as a draft, filled with blocks in the given order. It never publishes: a person reviews the draft and publishes it. Read pixel-core/get-site-context and pixel-core/list-blocks first. Then find published pages about the same subject with pixel-core/list-pages, or take the front page if there are none, and read one to three of them with pixel-core/get-page. Match their tone and block use, keep facts consistent with them and do not copy their text. Field values: text as plain text, wysiwyg as HTML with only p, strong, em, a, ul and li, link as {title, url}, select and button_group as a key from choices, image as a media id, file as a media id the user gave you, gallery and relationship as a list of ids, post_object and ninja_forms_field as an id, repeater as a list of objects with its sub_fields. Only use facts from the user or the site, do not make up names, numbers or reviews. Every call creates a new page, so do not repeat a call that succeeded. To change a page you made, use pixel-core/update-page. Give the user the edit_url.',
+            'description'         => 'Creates a new page as a draft, filled with blocks in the given order. It never publishes: a person reviews the draft and publishes it. Read pixel-core/get-site-context and pixel-core/list-blocks first. Then find published pages about the same subject with pixel-core/list-pages, or take the front page if there are none, and read one to three of them with pixel-core/get-page. Match their tone and block use, keep facts consistent with them and do not copy their text. Field values: text as plain text, wysiwyg as HTML with only p, strong, em, a, ul and li, link as {title, url}, select and button_group as a key from choices, image as a media id, file as a media id the user gave you, gallery and relationship as a list of ids, post_object and ninja_forms_field as an id, repeater as a list of objects with its sub_fields. Only use facts from the user or the site, do not make up names, numbers or reviews. For a page below another page, create the parent first and pass its id as parent. Link to other new pages with their final_url. When you make several pages, give each its own import_key: if a page with that key exists, it is returned unchanged with created false. Without import_key every call creates a new page, so do not repeat a call that succeeded. To change a page you made, use pixel-core/update-page. Give the user the edit_url.',
             'category'            => self::CATEGORY,
             'input_schema'        => [
                 'type'                 => 'object',
                 'required'             => ['title', 'blocks'],
                 'properties'           => [
                     'title'  => ['type' => 'string', 'minLength' => 1, 'description' => 'Page title.'],
+                    'slug'   => self::SLUG_SCHEMA,
+                    'parent' => self::PARENT_SCHEMA,
+                    'import_key' => [
+                        'type'        => 'string',
+                        'minLength'   => 1,
+                        'maxLength'   => 100,
+                        'pattern'     => '^[A-Za-z0-9._/-]+$',
+                        'description' => 'Your own fixed key for this page, for example the path on the old website. Prevents duplicates when a call is repeated.',
+                    ],
                     'blocks' => [
                         'type'     => 'array',
                         'minItems' => 1,
@@ -241,14 +267,18 @@ final class Abilities
             ],
             'output_schema'       => [
                 'type'       => 'object',
-                'required'   => ['id', 'title', 'modified', 'status', 'edit_url', 'preview_url'],
+                'required'   => ['id', 'title', 'modified', 'status', 'slug', 'parent', 'final_url', 'edit_url', 'preview_url', 'created'],
                 'properties' => [
                     'id'          => ['type' => 'integer'],
                     'title'       => ['type' => 'string'],
                     'modified'    => ['type' => 'string'],
                     'status'      => ['type' => 'string'],
+                    'slug'        => ['type' => 'string'],
+                    'parent'      => ['type' => 'integer'],
+                    'final_url'   => ['type' => 'string'],
                     'edit_url'    => ['type' => 'string'],
                     'preview_url' => ['type' => 'string'],
+                    'created'     => ['type' => 'boolean'],
                 ],
             ],
             'execute_callback'    => static fn (array $input): array|\WP_Error => PageWriter::create($input, self::catalog()),
@@ -264,7 +294,7 @@ final class Abilities
 
         wp_register_ability('pixel-core/update-page', [
             'label'               => 'Update draft page',
-            'description'         => 'Changes a draft that was made with pixel-core/create-page. It cannot change published pages or drafts made by people, and it never publishes. Read the page with pixel-core/get-page first and pass its modified value. blocks is the complete new order of the page: {index} keeps a current block as it is, {index, fields} changes only the given fields of that block, {name, fields} adds a new block. A current block that you leave out is removed, so always list every block that has to stay. Leave blocks out to change only the title. An empty value clears a field. A repeater, gallery or relationship is replaced as a whole. Field values work as in pixel-core/create-page. Tell the user what you changed and give the edit_url.',
+            'description'         => 'Changes a draft that was made with pixel-core/create-page. It cannot change published pages or drafts made by people, and it never publishes. Read the page with pixel-core/get-page first and pass its modified value. blocks is the complete new order of the page: {index} keeps a current block as it is, {index, fields} changes only the given fields of that block, {name, fields} adds a new block. A current block that you leave out is removed, so always list every block that has to stay. Leave blocks out to change only the title, slug or parent. A new slug or parent also changes the final_url of the page and the pages below it, so correct links to them. An empty value clears a field. A repeater, gallery or relationship is replaced as a whole. Field values work as in pixel-core/create-page. Tell the user what you changed and give the edit_url.',
             'category'            => self::CATEGORY,
             'input_schema'        => [
                 'type'                 => 'object',
@@ -273,6 +303,8 @@ final class Abilities
                     'id'       => ['type' => 'integer', 'minimum' => 1, 'description' => 'Page ID.'],
                     'modified' => ['type' => 'string', 'description' => 'The modified value from pixel-core/get-page or from your last change.'],
                     'title'    => ['type' => 'string', 'minLength' => 1, 'description' => 'New page title.'],
+                    'slug'     => self::SLUG_SCHEMA,
+                    'parent'   => self::PARENT_SCHEMA,
                     'blocks'   => [
                         'type'     => 'array',
                         'minItems' => 1,
@@ -291,12 +323,15 @@ final class Abilities
             ],
             'output_schema'       => [
                 'type'       => 'object',
-                'required'   => ['id', 'title', 'modified', 'status', 'edit_url', 'preview_url'],
+                'required'   => ['id', 'title', 'modified', 'status', 'slug', 'parent', 'final_url', 'edit_url', 'preview_url'],
                 'properties' => [
                     'id'          => ['type' => 'integer'],
                     'title'       => ['type' => 'string'],
                     'modified'    => ['type' => 'string'],
                     'status'      => ['type' => 'string'],
+                    'slug'        => ['type' => 'string'],
+                    'parent'      => ['type' => 'integer'],
+                    'final_url'   => ['type' => 'string'],
                     'edit_url'    => ['type' => 'string'],
                     'preview_url' => ['type' => 'string'],
                 ],
