@@ -1,0 +1,15 @@
+{
+    "name": "pixdev/pixel-core-ai",
+    "description": "MCP abilities to read Pixel Core sites and create and update draft pages",
+    "type": "wordpress-plugin",
+    "license": "MIT",
+    "require": {
+        "php": ">=8.2",
+        "yahnis-elsts/plugin-update-checker": "^5.7"
+    },
+    "autoload": {
+        "psr-4": {
+            "PixelCoreAi\\": "includes/"
+        }
+    }
+}
