@@ -10,6 +10,7 @@ namespace PixelCoreAi;
 final class PageWriter
 {
     public const CREATED_META = '_pixel_core_ai_created';
+    public const IMPORT_KEY_META = '_pixel_core_ai_import_key';
 
     private const WYSIWYG_TAGS = [
         'p'      => [],
@@ -24,14 +25,23 @@ final class PageWriter
     private array $errors = [];
 
     /**
-     * @param array{title: string, blocks: list<array{name: string, fields?: array<string, mixed>}>} $input
-     * @param list<array<string, mixed>>                                                           $catalog
+     * @param array{title: string, slug?: string, parent?: int, import_key?: string, blocks: list<array{name: string, fields?: array<string, mixed>}>} $input
+     * @param list<array<string, mixed>> $catalog
      * @return array<string, mixed>|\WP_Error
      */
     public static function create(array $input, array $catalog): array|\WP_Error
     {
         if (! function_exists('acf_get_field_groups')) {
             return new \WP_Error('pixel_core_ai_acf_missing', 'Advanced Custom Fields is not active.');
+        }
+
+        $import_key = $input['import_key'] ?? '';
+        $existing = $import_key === '' ? null : self::find_by_import_key($import_key);
+
+        if ($existing !== null) {
+            return current_user_can('edit_post', $existing->ID)
+                ? self::result($existing->ID) + ['created' => false]
+                : new \WP_Error('pixel_core_ai_forbidden', 'A page with this import_key exists, but you may not edit it.', ['status' => 403]);
         }
 
         $writer = new self();
@@ -41,6 +51,7 @@ final class PageWriter
             $writer->errors[] = 'title: is required.';
         }
 
+        $location = $writer->location($input, $title);
         $content = $writer->content($input['blocks'], array_column($catalog, 'fields', 'name'));
 
         if ($writer->errors !== []) {
@@ -51,19 +62,19 @@ final class PageWriter
             );
         }
 
-        $post_id = self::save([
+        $post_id = self::save($location + [
             'post_type'    => 'page',
             'post_status'  => 'draft',
             'post_title'   => $title,
             'post_content' => $content,
-            'meta_input'   => [self::CREATED_META => 1],
+            'meta_input'   => [self::CREATED_META => 1] + ($import_key === '' ? [] : [self::IMPORT_KEY_META => $import_key]),
         ]);
 
-        return is_wp_error($post_id) ? $post_id : self::result($post_id);
+        return is_wp_error($post_id) ? $post_id : self::result($post_id) + ['created' => true];
     }
 
     /**
-     * @param array{id: int, modified: string, title?: string, blocks?: list<array{index?: int, name?: string, fields?: array<string, mixed>}>} $input
+     * @param array{id: int, modified: string, title?: string, slug?: string, parent?: int, blocks?: list<array{index?: int, name?: string, fields?: array<string, mixed>}>} $input
      * @param list<array<string, mixed>> $catalog
      * @param list<string>               $disabled Names of blocks that are switched off.
      * @return array<string, mixed>|\WP_Error
@@ -101,6 +112,10 @@ final class PageWriter
             }
         }
 
+        if (isset($input['slug']) || isset($input['parent'])) {
+            $changes += $writer->location($input, $changes['post_title'] ?? $post->post_title, $post);
+        }
+
         if (isset($input['blocks'])) {
             $changes['post_content'] = $writer->content($input['blocks'], array_column($catalog, 'fields', 'name'), $stored);
         }
@@ -129,6 +144,74 @@ final class PageWriter
             && current_user_can('edit_post', $post->ID);
     }
 
+    private static function find_by_import_key(string $import_key): ?\WP_Post
+    {
+        return get_posts([
+            'post_type'   => 'page',
+            'post_status' => PageReader::STATUSES,
+            'numberposts' => 1,
+            'orderby'     => 'ID',
+            'order'       => 'ASC',
+            'meta_key'    => self::IMPORT_KEY_META,
+            'meta_value'  => $import_key,
+        ])[0] ?? null;
+    }
+
+    /**
+     * WordPress lets drafts share a slug and only adds a suffix on publishing. That would break links to
+     * the final url, so a slug that is taken is refused here.
+     *
+     * @param array{slug?: string, parent?: int} $input
+     * @param \WP_Post|null                      $post The page that is changed, null for a new page.
+     * @return array{post_parent?: int, post_name?: string}
+     */
+    private function location(array $input, string $title, ?\WP_Post $post = null): array
+    {
+        $post_id = $post->ID ?? 0;
+        $parent = (int) ($input['parent'] ?? $post->post_parent ?? 0);
+
+        if (isset($input['parent']) && ! self::is_valid_parent($parent, $post_id)) {
+            $this->errors[] = "parent: {$parent} must be the id of a page from list-pages, and not the page itself or a page below it. Use 0 for the top level.";
+
+            return [];
+        }
+
+        $slug = $input['slug'] ?? $post->post_name ?? '';
+        $is_generated = $slug === '';
+
+        if ($is_generated) {
+            $slug = sanitize_title($title);
+        }
+
+        if ($slug === '') {
+            return ['post_parent' => $parent];
+        }
+
+        $unique = wp_unique_post_slug($slug, $post_id, 'publish', 'page', $parent);
+
+        if (! $is_generated && $unique !== $slug) {
+            $this->errors[] = "slug: \"{$slug}\" is reserved or already used under this parent. Use another slug, for example \"{$unique}\".";
+        }
+
+        return ['post_parent' => $parent, 'post_name' => $unique];
+    }
+
+    private static function is_valid_parent(int $parent, int $post_id): bool
+    {
+        if ($parent === 0) {
+            return true;
+        }
+
+        $page = get_post($parent);
+
+        return $page instanceof \WP_Post
+            && $page->post_type === 'page'
+            && in_array($page->post_status, PageReader::STATUSES, true)
+            && current_user_can('edit_post', $parent)
+            && $parent !== $post_id
+            && ! in_array($post_id, get_post_ancestors($page), true);
+    }
+
     /**
      * Parsed blocks without the whitespace between them. The position in this list is the index in get-page.
      *
@@ -154,6 +237,9 @@ final class PageWriter
             'title'       => html_entity_decode($post->post_title, ENT_QUOTES),
             'modified'    => $post->post_modified_gmt,
             'status'      => $post->post_status,
+            'slug'        => $post->post_name,
+            'parent'      => $post->post_parent,
+            'final_url'   => PageReader::final_url($post),
             'edit_url'    => admin_url("post.php?post={$post_id}&action=edit"),
             'preview_url' => (string) get_preview_post_link($post_id),
         ];
